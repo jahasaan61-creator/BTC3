@@ -35,6 +35,10 @@
     .big{font-size:18px;font-weight:700}
     .tiny{font-size:12px;color:#666}
     .card canvas{width:100% !important; height:180px !important;}
+    /* slab table styling inside card */
+    #slabTable{font-size:13px;line-height:1.45}
+    .muted{color:#6b7280;font-size:13px}
+    .tests{background:#fff;padding:12px;border-radius:8px;border:1px solid #e6eef4;margin-top:10px}
   </style>
 </head>
 <body>
@@ -82,11 +86,9 @@
           </div>
         </div>
 
-        <!-- optional space to the right of the income field; can place other controls here later -->
         <div class="col" style="flex:1"></div>
       </div>
 
-      <!-- Calculate button below rows -->
       <div style="margin-bottom:10px">
         <button type="button" class="primary" id="calcBtn">Calculate</button>
       </div>
@@ -97,10 +99,28 @@
         <div class="kpi"><div class="tiny">Monthly Tax</div><div id="monthlyTax" class="big">—</div></div>
         <div class="kpi"><div class="tiny">Take-home</div><div id="takeHome" class="big">—</div><div class="tiny">Effective: <span id="effRate">—</span></div></div>
       </div>
+
+      <!-- Deductions / rebates -->
+      <div class="card" style="margin-top:12px">
+        <h4 style="margin:0 0 8px">Deductions & Rebates (optional)</h4>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <div style="flex:1;min-width:220px"><label>Eligible investments (BDT)</label><input id="invAmt" type="number" min="0" value="0" style="width:100%"></div>
+          <div style="width:160px"><label>Rebate rate (%)</label><input id="rebateRate" type="number" min="0" value="15" style="width:100%"></div>
+          <div style="width:160px"><label>Rebate cap (BDT)</label><input id="rebateCap" type="number" min="0" value="1500000" style="width:100%"></div>
+        </div>
+        <div class="muted" style="margin-top:8px">These fields let you enter eligible investments that may attract investment rebates; rates/caps are configurable for testing. Always confirm with NBR circular for official limits.</div>
+      </div>
+
+      <div class="tests">
+        <strong>Developer tests</strong> <button id="runTestsBtn">Run calcTax tests</button> <div id="testOutput" class="muted" style="margin-top:8px">No tests run yet.</div>
+      </div>
     </div>
 
     <div class="grid">
-      <div class="card"><h3 style="margin:0 0 6px;font-size:16px">Slab Breakdown</h3><div id="slabTable" class="tiny"></div></div>
+      <div class="card">
+        <h3 style="margin:0 0 6px;font-size:16px">Slab Breakdown</h3>
+        <div id="slabTable" class="tiny">—</div>
+      </div>
       <div class="card"><canvas id="taxChart" height="180"></canvas></div>
     </div>
   </div>
@@ -116,77 +136,114 @@
   const takeHomeEl=document.getElementById('takeHome');
   const effRateEl=document.getElementById('effRate');
   const slabTableEl=document.getElementById('slabTable');
+  const invAmtEl=document.getElementById('invAmt');
+  const rebateRateEl=document.getElementById('rebateRate');
+  const rebateCapEl=document.getElementById('rebateCap');
 
-  const oldSlabs=(cat)=>{
-    const ex={male:350000,female:400000,disabled:475000,freedom:500000}[cat];
-    return[{limit:ex,rate:0},{limit:100000,rate:0.05},{limit:400000,rate:0.10},{limit:500000,rate:0.15},{limit:5000000,rate:0.20},{limit:Infinity,rate:0.25}];
-  }
-  const newSlabs=[
-    {limit:400000,rate:0},
-    {limit:100000,rate:0.05},
-    {limit:300000,rate:0.10},
-    {limit:400000,rate:0.15},
-    {limit:500000,rate:0.20},
-    {limit:Infinity,rate:0.25}
+  // FY 2025-26 official slabs requested by user: (band sizes)
+  const newSlabs = [
+    { limit: 350000, rate: 0 },
+    { limit: 100000, rate: 0.05 },
+    { limit: 400000, rate: 0.10 },
+    { limit: 500000, rate: 0.15 },
+    { limit: 500000, rate: 0.20 },
+    { limit: 2000000, rate: 0.25 },
+    { limit: Infinity, rate: 0.30 }
   ];
 
-  let currentSlabs=[]; let chart=null;
+  // Old/current regime (FY 2024-25): first band depends on category (exemption), then bands follow
+  const oldSlabs = (cat) => {
+    const ex = { male:350000, female:400000, disabled:475000, freedom:500000 }[cat];
+    return [
+      { limit: ex, rate: 0 },
+      { limit: 100000, rate: 0.05 },
+      { limit: 400000, rate: 0.10 },
+      { limit: 500000, rate: 0.15 },
+      { limit: 500000, rate: 0.20 },
+      { limit: 2000000, rate: 0.25 },
+      { limit: Infinity, rate: 0.30 }
+    ];
+  };
 
-  function rebate(cat,t){
-    if(cat==='freedom')return t;
-    if(cat==='disabled')return t*0.75;
-    if(cat==='female')return t*0.10;
-    return 0;
-  }
+  let currentSlabs = [];
+  let chart = null;
 
   function updateSlabs(){
-    const fy=fyEl.value; const cat=catEl.value;
-    currentSlabs=fy==='old'?oldSlabs(cat):newSlabs;
-    document.getElementById('subTitle').textContent=fy==='old'?'FY 2024-25 — current regime':'FY 2025-26 — new regime';
+    const fy = fyEl.value;
+    const cat = catEl.value;
+    currentSlabs = fy === 'old' ? oldSlabs(cat) : newSlabs;
+    document.getElementById('subTitle').textContent = fy === 'old' ? 'FY 2024-25 — current regime' : 'FY 2025-26 — new regime';
   }
 
   function renderSlabs(){
-    let h="";
-    currentSlabs.forEach(s=>{
-      const limitLabel = s.limit===Infinity ? 'Above' : s.limit.toLocaleString();
-      h+=`৳ ${limitLabel} → <b>${(s.rate*100)}%</b><br>`;
+    let h = "";
+    let lower = 0;
+    currentSlabs.forEach((s, idx) => {
+      const slabSize = s.limit;
+      const upper = slabSize === Infinity ? Infinity : (lower + slabSize);
+
+      let rangeLabel;
+      if (idx === 0) {
+        if (slabSize === Infinity) {
+          rangeLabel = `Up to ৳ ${lower.toLocaleString()}`;
+        } else if (lower === 0) {
+          rangeLabel = `Up to ৳ ${upper.toLocaleString()}`;
+        } else {
+          rangeLabel = `৳ ${lower.toLocaleString()} - ৳ ${upper.toLocaleString()}`;
+        }
+      } else {
+        rangeLabel = (upper === Infinity)
+          ? `Above ৳ ${lower.toLocaleString()}`
+          : `৳ ${lower.toLocaleString()} - ৳ ${upper.toLocaleString()}`;
+      }
+
+      h += `<div style="display:flex;justify-content:space-between;gap:12px"><div>${rangeLabel}</div><div><b>${(s.rate*100)}%</b></div></div>`;
+      if (slabSize !== Infinity) lower = upper;
     });
-    slabTableEl.innerHTML=h;
+    slabTableEl.innerHTML = h || '—';
   }
 
-  function calcTax(a){
-    let r=a, t=0;
-    for(const s of currentSlabs){
-      if(r<=0) break;
+  // Calculate tax before rebates using band sizes in currentSlabs
+  function calcTaxBeforeRebates(annual){
+    let r = annual, t = 0;
+    for (const s of currentSlabs){
+      if (r <= 0) break;
       const x = Math.min(r, s.limit);
       t += x * s.rate;
       r -= x;
     }
-    return t;
+    return Math.round(t);
   }
 
+  // Apply investment rebate credit: rebate = min(invAmt, cap) * (rate/100) --> reduces tax liability
   function calculate(){
-    const inc=Number(incomeEl.value)||0;
-    const annual=periodEl.value==='monthly'?inc*12:inc;
+    const inc = Number(incomeEl.value) || 0;
+    const annual = periodEl.value === 'monthly' ? inc * 12 : inc;
     updateSlabs(); renderSlabs();
-    let tax = calcTax(annual);
-    if(fyEl.value==='new') tax -= rebate(catEl.value, tax);
-    tax = Math.max(0, tax);
-    const mT = Math.round(tax/12);
-    const thAnnual = Math.round(annual - tax);
-    const thMonthly = Math.round(thAnnual/2 / 6); // corrected calculation below
-    // Actually we want monthly take-home = (annual - tax)/12
-    const monthlyTakeHome = Math.round((annual - tax)/12);
+    const taxBefore = calcTaxBeforeRebates(annual);
+    const inv = Math.max(0, Number(invAmtEl.value) || 0);
+    const rate = Math.max(0, Number(rebateRateEl.value) || 0);
+    const cap = Math.max(0, Number(rebateCapEl.value) || 0);
+    const eligible = Math.min(inv, cap);
+    const rebateCredit = Math.round(eligible * (rate/100));
+    const taxAfter = Math.max(0, taxBefore - rebateCredit);
+
+    const mT = Math.round(taxAfter / 12);
+    const monthlyTakeHome = Math.round((annual - taxAfter) / 12);
 
     annualEl.textContent = annual.toLocaleString();
-    annualTaxEl.textContent = Math.round(tax).toLocaleString();
+    annualTaxEl.textContent = taxAfter.toLocaleString();
     monthlyTaxEl.textContent = mT.toLocaleString();
     takeHomeEl.textContent = monthlyTakeHome.toLocaleString();
-    effRateEl.textContent = annual>0 ? ((tax/annual)*100).toFixed(2)+'%' : '—';
-    renderChart(mT, monthlyTakeHome);
+    effRateEl.textContent = annual>0 ? ((taxAfter / annual) * 100).toFixed(2) + '%' : '—';
+
+    // store for PDF use
+    annualEl._taxBefore = taxBefore;
+    annualEl._rebateCredit = rebateCredit;
+    annualEl._taxAfter = taxAfter;
+    annualEl._eligibleInvestment = eligible;
   }
 
-  // corrected renderChart to ensure previous placeholder issues are gone
   function renderChart(mT, th){
     const canvas = document.getElementById('taxChart');
     const ctx = canvas.getContext('2d');
@@ -198,151 +255,98 @@
         backgroundColor: ['#ef4444','#10b981']
       }]
     };
-    const options = {
-      responsive: true,
-      maintainAspectRatio: false,
-      scales: {
-        y: { beginAtZero: true }
-      },
-      plugins: { legend: { display: false } }
-    };
-    if(chart){
-      chart.data = data;
-      chart.options = options;
-      chart.update();
-      return;
-    }
+    const options = { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true } }, plugins: { legend: { display: false } } };
+    if (chart){ chart.data = data; chart.options = options; chart.update(); return; }
     chart = new Chart(ctx, { type: 'bar', data, options });
   }
 
-  document.getElementById('calcBtn').onclick=calculate;
+  document.getElementById('calcBtn').onclick = calculate;
 
-  // Defensive helper: remove non-ASCII to avoid jsPDF default font issues when not embedding fonts
-  function safeForPdf(str) {
-    if (!str) return '—';
-    return Array.from(String(str)).map(c => c.charCodeAt(0) < 128 ? c : '').join('');
-  }
+  function safeForPdf(str) { if (!str) return '—'; return Array.from(String(str)).map(c => c.charCodeAt(0) < 128 ? c : '').join(''); }
   function safeNum(n){ return safeForPdf(Number(n).toLocaleString()); }
 
-  // Build slab lines showing how income is taxed per slab
-  function slabLinesForPdf(annual){
-    const lines = [];
-    let lower = 0;
-    for(const s of currentSlabs){
+  function slabRowsForInvoice(annual){
+    const rows = []; let lower = 0;
+    for (const s of currentSlabs){
       const slabSize = s.limit === Infinity ? Infinity : s.limit;
       const upper = (slabSize === Infinity) ? Infinity : (lower + slabSize);
       const taxable = Math.max(0, Math.min(annual, upper) - lower);
       const taxAmt = Math.round(taxable * s.rate);
       const rateLabel = (s.rate*100).toFixed(0) + '%';
       const rangeLabel = (slabSize === Infinity) ? `${safeNum(lower)}+` : `${safeNum(lower)} - ${safeNum(upper)}`;
-      lines.push(`${rangeLabel} @ ${rateLabel}: Income ${safeNum(taxable)} → Tax ${safeNum(taxAmt)}`);
+      rows.push({ rangeLabel, rateLabel, taxable, taxAmt });
       if (upper === Infinity) break;
       lower = upper;
     }
-    return lines;
+    return rows;
   }
 
-  // PDF generation left unchanged from previous version but preserved here
+  // Invoice PDF generation (includes rebate lines)
   document.getElementById('downloadBtn').addEventListener('click', (e) => {
     e.preventDefault();
-
-    // Ensure values exist and log them
     const annual = annualEl ? annualEl.textContent : '';
     const annualTax = annualTaxEl ? annualTaxEl.textContent : '';
     const monthlyTax = monthlyTaxEl ? monthlyTaxEl.textContent : '';
     const takeHome = takeHomeEl ? takeHomeEl.textContent : '';
     const effRate = effRateEl ? effRateEl.textContent : '';
-    console.log('PDF values:', { annual, annualTax, monthlyTax, takeHome, effRate });
-
-    if (!window.jspdf || typeof window.jspdf.jsPDF !== 'function') {
-      console.error('jsPDF not loaded or not found on window.jspdf:', window.jspdf);
-      alert('PDF library not loaded. Open console for details.');
-      return;
-    }
-
+    const annualValue = Number((annualEl && annualEl.textContent) ? annualEl.textContent.replace(/,/g,'') : 0);
+    if (!window.jspdf || typeof window.jspdf.jsPDF !== 'function') { alert('PDF library not loaded.'); return; }
     const doc = new window.jspdf.jsPDF();
-
-    // LEFT-ALIGNED, LARGER TEXT that fits the page
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
-    const margin = 20;
-    const usableWidth = pageWidth - margin * 2;
+    const margin = 18; const rightEdge = pageWidth - margin;
+    const now = new Date(); const invoiceNo = 'TS' + now.getTime(); const dateStr = now.toLocaleDateString();
+    doc.setFont('times','bold'); doc.setFontSize(16); doc.text('Bangladesh Tax Calculator', margin, 28);
+    doc.setFont('times','normal'); doc.setFontSize(10); doc.text('Prepared for: Taxpayer', margin, 36);
+    doc.text('Reference: NBR Income Tax publications', margin, 44); doc.setTextColor(0,0,200); doc.text('https://nbr.gov.bd/publications/income-tax/eng', margin, 50); doc.setTextColor(20,20,20);
+    doc.setFont('times','bold'); doc.setFontSize(12); doc.text('Tax Slip', rightEdge, 28, {align:'right'});
+    doc.setFont('times','normal'); doc.setFontSize(10); doc.text(`Slip No: ${invoiceNo}`, rightEdge, 36, {align:'right'}); doc.text(`Date: ${dateStr}`, rightEdge, 44, {align:'right'});
+    doc.setLineWidth(0.5); doc.line(margin, 56, rightEdge, 56);
+    let y = 64; doc.setFont('times','bold'); doc.setFontSize(11); doc.text('Summary', margin, y); doc.setFont('times','normal'); doc.setFontSize(11);
+    y += 8; doc.text(`Annual Income: ${safeForPdf(annual)}`, margin, y); y += 7; doc.text(`Tax before rebate: ${safeNum(annualEl._taxBefore || 0)}`, margin, y); y += 7; doc.text(`Rebate credit: ${safeNum(annualEl._rebateCredit || 0)}`, margin, y); y += 7; doc.text(`Annual Tax (after rebate): ${safeForPdf(annualTax)}`, margin, y); y += 7; doc.text(`Monthly Tax: ${safeForPdf(monthlyTax)}`, margin, y); y += 7; doc.text(`Monthly Take-home: ${safeForPdf(takeHome)}`, margin, y); y += 7; doc.text(`Effective rate: ${safeForPdf(effRate)}`, margin, y);
+    y += 14; const colRangeX = margin; const colRateX = margin + 90; const colTaxableX = margin + 140; const colTaxX = rightEdge - 2; doc.setFont('times','bold'); doc.setFontSize(11); doc.text('Range (BDT)', colRangeX, y); doc.text('Rate', colRateX, y); doc.text('Taxable', colTaxableX, y); doc.text('Tax (BDT)', colTaxX, y, {align:'right'});
+    y += 4; doc.setLineWidth(0.4); doc.line(margin, y, rightEdge, y); y += 6; doc.setFont('times','normal'); doc.setFontSize(11); const rows = slabRowsForInvoice(annualValue); let totalTaxComputed = 0;
+    for (const r of rows) { if (y > pageHeight - margin - 40) { doc.addPage(); y = margin; doc.setFont('times','bold'); doc.setFontSize(11); doc.text('Range (BDT)', colRangeX, y); doc.text('Rate', colRateX, y); doc.text('Taxable', colTaxableX, y); doc.text('Tax (BDT)', colTaxX, y, {align:'right'}); y += 6; doc.setLineWidth(0.4); doc.line(margin, y, rightEdge, y); y += 8; doc.setFont('times','normal'); doc.setFontSize(11); } doc.text(r.rangeLabel, colRangeX, y); doc.text(r.rateLabel, colRateX, y); doc.text(safeNum(r.taxable), colTaxableX, y); doc.text(safeNum(r.taxAmt), colTaxX, y, {align:'right'}); y += 8; totalTaxComputed += r.taxAmt; }
+    y += 10; if (y > pageHeight - margin - 30) { doc.addPage(); y = margin + 10; } const boxWidth = 160; const boxLeft = rightEdge - boxWidth; const boxTop = y - 8; const boxHeight = 20; doc.setFillColor(245,245,245); doc.rect(boxLeft, boxTop, boxWidth, boxHeight, 'F'); doc.setLineWidth(0.6); doc.line(boxLeft, boxTop, rightEdge, boxTop); doc.setFont('times','bold'); doc.setFontSize(12); doc.text('Total Tax (annual):', boxLeft + 6, boxTop + 13); doc.text(safeNum(totalTaxComputed - (annualEl._rebateCredit || 0)), rightEdge - 6, boxTop + 13, {align:'right'});
+    const uiAnnualTaxNum = Number((annualTaxEl && annualTaxEl.textContent) ? annualTaxEl.textContent.replace(/,/g,'') : 0); if (!isNaN(uiAnnualTaxNum) && Math.round(uiAnnualTaxNum) !== Math.round(totalTaxComputed - (annualEl._rebateCredit || 0))) { y += 28; doc.setFont('times','normal'); doc.setFontSize(10); doc.setTextColor(150,0,0); doc.text(`Note: Displayed Annual Tax (${safeNum(uiAnnualTaxNum)}) differs from computed total (${safeNum(totalTaxComputed - (annualEl._rebateCredit || 0))}).`, margin, y); doc.setTextColor(20,20,20); }
+    y += 30; if (y > pageHeight - margin - 20) { doc.addPage(); y = margin + 10; } doc.setFont('times','normal'); doc.setFontSize(9); doc.text('Notes:', margin, y); y += 6; doc.text(' - This slip is an estimate based on selected regime and category. For exact liability consult a tax professional.', margin + 4, y); y += 6; doc.text(' - Amounts shown are rounded to nearest BDT.', margin + 4, y); try { const blobUrl = doc.output('bloburl'); const opened = window.open(blobUrl, '_blank'); if (!opened) doc.save('tax-slip.pdf'); } catch (err) { console.error('PDF generation error', err); doc.save('tax-slip.pdf'); } });
 
-    // Title - larger and left-aligned
-    doc.setFont('times', 'bold');
-    doc.setFontSize(18);
-    doc.setTextColor(20, 20, 20);
-    let y = margin;
-    doc.text('BD Tax Slip', margin, y, { align: 'left' });
+  // Make the slab breakdown reactive to FY and Category toggles immediately
+  fyEl.addEventListener('change', () => { updateSlabs(); renderSlabs(); calculate(); });
+  catEl.addEventListener('change', () => { updateSlabs(); renderSlabs(); calculate(); });
+  invAmtEl.addEventListener('input', () => { calculate(); });
+  rebateRateEl.addEventListener('input', () => { calculate(); });
+  rebateCapEl.addEventListener('input', () => { calculate(); });
 
-    // Totals - larger, left-aligned
-    doc.setFont('times', 'normal');
-    doc.setFontSize(13);
-    y += 14;
-    doc.text(`Annual Income: ${safeForPdf(annual)}`, margin, y, { align: 'left' });
-    y += 10;
-    doc.text(`Annual Tax: ${safeForPdf(annualTax)}`, margin, y, { align: 'left' });
-    y += 10;
-    doc.text(`Monthly Tax: ${safeForPdf(monthlyTax)}`, margin, y, { align: 'left' });
-    y += 10;
-    doc.text(`Take-home (monthly): ${safeForPdf(takeHome)}`, margin, y, { align: 'left' });
-    y += 10;
-    doc.text(`Effective rate: ${safeForPdf(effRate)}`, margin, y, { align: 'left' });
+  // Also make income/period changes update the slab breakdown when Calculate is clicked
+  document.getElementById('calcBtn').onclick = calculate;
 
-    // Heading for slab section - left aligned, larger
-    y += 18;
-    doc.setFont('times', 'bold');
-    doc.setFontSize(14);
-    doc.text('How your income is taxed (per slab):', margin, y, { align: 'left' });
-    y += 10;
-
-    // Slab list: bullet points, bigger font, left-aligned, wrapped and paginated
-    doc.setFont('times', 'normal');
-    doc.setFontSize(12);
-    const bulletIndent = 8;
-    const lineHeight = 9; // increased to fit larger font
-    const annualValue = Number((annualEl && annualEl.textContent) ? annualEl.textContent.replace(/,/g,'') : 0);
-    const lines = slabLinesForPdf(annualValue);
-
-    for (const line of lines) {
-      // wrap the line to usable width minus bullet space
-      if (y > pageHeight - margin) {
-        doc.addPage();
-        y = margin;
-        doc.setFont('times', 'normal');
-        doc.setFontSize(12);
-      }
-
-      const wrapped = doc.splitTextToSize(line, usableWidth - bulletIndent);
-      // first line with bullet
-      doc.text('- ' + wrapped[0], margin, y, { align: 'left' });
-      y += lineHeight;
-      // remaining wrapped lines indented
-      for (let i = 1; i < wrapped.length; i++) {
-        if (y > pageHeight - margin) {
-          doc.addPage();
-          y = margin;
-          doc.setFont('times', 'normal');
-          doc.setFontSize(12);
-        }
-        doc.text(' '.repeat(3) + wrapped[i], margin + bulletIndent, y, { align: 'left' });
-        y += lineHeight;
-      }
-      // extra gap between bullets
-      y += 4;
+  // Unit tests for calcTaxBeforeRebates (basic boundary cases)
+  function runCalcTests(){
+    const results = [];
+    const cases = [
+      {fy:'new',cat:'male',income:350000,expected:0},
+      {fy:'new',cat:'male',income:450000,expected:5000},
+      {fy:'new',cat:'male',income:850000,expected:45000},
+      {fy:'new',cat:'male',income:1350000,expected:120000},
+      {fy:'new',cat:'male',income:1850000,expected:220000},
+      {fy:'new',cat:'male',income:3850000,expected:720000},
+      {fy:'old',cat:'male',income:350000,expected:0},
+      {fy:'old',cat:'female',income:400000,expected:0}
+    ];
+    for (const c of cases){
+      fyEl.value = c.fy; catEl.value = c.cat; updateSlabs();
+      const out = calcTaxBeforeRebates(c.income);
+      const pass = Math.round(out) === Math.round(c.expected);
+      results.push({case:c, out, expected:c.expected, pass});
     }
+    const outEl = document.getElementById('testOutput');
+    outEl.innerHTML = results.map(r => `<div>${r.pass ? '✅' : '❌'} FY=${r.case.fy} cat=${r.case.cat} income=${r.case.income.toLocaleString()} → got ${r.out.toLocaleString()}, expected ${r.expected.toLocaleString()}</div>`).join('');
+    return results;
+  }
+  document.getElementById('runTestsBtn').addEventListener('click', runCalcTests);
 
-    // Try preview then fall back to save
-    try {
-      const blobUrl = doc.output('bloburl');
-      const opened = window.open(blobUrl, '_blank');
-      if (!opened) doc.save('tax.pdf');
-    } catch (err) {
-      console.error('Error generating or opening PDF preview:', err);
-      doc.save('tax.pdf');
-    }
-  });
-
+  // Initialize UI
   updateSlabs(); renderSlabs(); calculate();
 </script>
 </body>
